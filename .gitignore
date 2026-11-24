@@ -1,0 +1,5 @@
+.build/
+build/
+.venv/
+.swiftpm/
+.DS_Store
