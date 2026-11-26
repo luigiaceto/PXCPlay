@@ -78,50 +78,37 @@ do {
             profile.bitrate = kbps
         }
 
-        let hevc = console.isPS5 && profile.hevc
-        let wantsFramegen = args.contains("--framegen")
-        let refresh = StreamWindow.displayRefresh
-        let metal = args.contains("--simple-renderer") ? nil
-            : try MetalRenderer(hevc: hevc, fps: profile.fps, upscale: !args.contains("--no-upscale"),
-                                frameGeneration: wantsFramegen, displayRefresh: refresh)
-        if wantsFramegen {
-            print(metal?.frameGenerationActive == true
-                  ? "frame generation on: games running at ≤ \(refresh / 2) fps are doubled on this \(refresh) Hz display"
-                  : "frame generation not supported on this Mac")
-        }
-        let renderer: any VideoRenderer = metal ?? SampleBufferRenderer(hevc: hevc)
-        let stats = StreamStats(fps: profile.fps)
-        let session = try StreamSession(console: console, accountID: store.accountID, profile: profile,
-                                        audio: AudioPlayer(), onEvent: { event in
+        var options = RemotePlayStream.Options()
+        options.video = profile
+        options.upscale = !args.contains("--no-upscale")
+        options.frameGeneration = args.contains("--framegen")
+        options.simpleRenderer = args.contains("--simple-renderer")
+        options.displayRefresh = StreamWindow.displayRefresh
+
+        let stream = try RemotePlayStream(console: console, accountID: store.accountID, options: options) { event in
             switch event {
             case .connected: print("connected to \(console.nickname)")
+            case .controllerConnected(let name): print("controller connected: \(name)")
+            case .controllerDisconnected: print("no controller connected to this Mac")
             case .loginPINRequested: print("the console asks for its login passcode, not supported yet: disable it on the PS5 user")
-            case .quit(let reason, let isError):
+            case .ended(let reason, let isError):
                 print("session ended: \(reason)")
                 exit(isError ? 1 : 0)
             }
-        }, onVideo: { frame, lost in
-            let arrival = DispatchTime.now().uptimeNanoseconds
-            let shown = renderer.enqueue(frame)
-            stats.record(bytes: frame.count, framesLost: lost, shown: shown,
-                         arrival: arrival, processed: DispatchTime.now().uptimeNanoseconds)
-            return shown
-        })
-        try session.start()
+        }
+        if options.frameGeneration {
+            let hz = options.displayRefresh
+            print(stream.frameGenerationActive
+                  ? "frame generation on: games running at ≤ \(hz / 2) fps are doubled on this \(hz) Hz display"
+                  : "frame generation not supported on this Mac")
+        }
+        try stream.start()
 
         // .main: closures in top-level code are MainActor-isolated and Swift 6 traps if they run elsewhere
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + 1, repeating: 1)
-        timer.setEventHandler { print(stats.takeSnapshot(), metal.map { "  | \($0.takePacingStats())" } ?? "") }
+        timer.setEventHandler { print(stream.takeStatsLine()) }
         timer.resume()
-
-        let gamepad = GamepadInput { change in
-            switch change {
-            case .connected(let name): print("controller connected: \(name)")
-            case .disconnected: print("no controller connected to this Mac")
-            case .state(let pad): session.send(pad)
-            }
-        }
 
         // Ctrl+C / kill: end the session cleanly, or the console stays "in use" for a while; a second one forces exit
         let signals = [SIGINT, SIGTERM].map { sig in
@@ -132,7 +119,7 @@ do {
                 if stopping { exit(1) }
                 stopping = true
                 print("stopping…")
-                session.stop() // the .quit event then exits the process
+                stream.stop() // the .ended event then exits the process
             }
             source.resume()
             return source
@@ -140,9 +127,9 @@ do {
 
         print("connecting to \(console.host)… close the window or press Ctrl+C to stop")
         // run() never returns; keep the locals it doesn't capture alive while it runs
-        withExtendedLifetime((timer, gamepad, signals)) {
-            StreamWindow.run(layer: renderer.displayLayer, title: "PXCPlay — \(console.nickname)") {
-                session.stop() // the .quit event then exits the process
+        withExtendedLifetime((timer, signals)) {
+            StreamWindow.run(layer: stream.displayLayer, title: "PXCPlay — \(console.nickname)") {
+                stream.stop() // the .ended event then exits the process
             }
         }
 

@@ -1,4 +1,5 @@
 import AppKit
+import PXCPlayKit
 
 /// Minimal AppKit window hosting the video layer, so the CLI can show a stream without the app.
 enum StreamWindow {
@@ -15,7 +16,6 @@ enum StreamWindow {
                               backing: .buffered, defer: false)
         window.title = title
         window.isReleasedWhenClosed = false
-        window.contentAspectRatio = NSSize(width: 16, height: 9)
         window.collectionBehavior = .fullScreenPrimary
         window.contentView = VideoView(videoLayer: layer)
 
@@ -28,28 +28,5 @@ enum StreamWindow {
         app.activate()
         app.run()
         exit(0)
-    }
-}
-
-/// Black view that keeps the video layer filling it at the screen's pixel density.
-private final class VideoView: NSView {
-    private let videoLayer: CALayer
-
-    init(videoLayer: CALayer) {
-        self.videoLayer = videoLayer
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.backgroundColor = .black
-        videoLayer.frame = bounds
-        videoLayer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
-        layer?.addSublayer(videoLayer)
-    }
-
-    required init?(coder: NSCoder) { fatalError("not used") }
-
-    // sublayers don't inherit the Retina scale; Metal would otherwise render at half resolution
-    override func viewDidChangeBackingProperties() {
-        super.viewDidChangeBackingProperties()
-        videoLayer.contentsScale = window?.backingScaleFactor ?? 2
     }
 }
