@@ -1,4 +1,4 @@
-import CChiaki
+internal import CChiaki
 
 /// Owns a ChiakiLog at a stable address (libchiaki keeps the pointer).
 final class ChiakiLogger: @unchecked Sendable {

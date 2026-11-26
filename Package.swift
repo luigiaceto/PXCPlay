@@ -13,21 +13,24 @@ let package = Package(
         .executable(name: "pxcplay", targets: ["pxcplay"]),
     ],
     targets: [
-        // libchiaki, prebuilt by scripts/build-chiaki.sh
-        .systemLibrary(name: "CChiaki", path: "Sources/CChiaki"),
+        // libchiaki headers + the prebuilt static libs from scripts/build-chiaki.sh
         .target(
-            name: "PXCPlayKit",
-            dependencies: ["CChiaki"],
-            linkerSettings: [.unsafeFlags([
-                "-L\(root)/build/chiaki/lib",
-                "-L\(root)/build/chiaki/third-party",
-                "-L\(root)/build/chiaki/third-party/nanopb",
-                // pin openssl@4 (what Homebrew curl uses) so a stray openssl@3 is never picked
-                "-L/opt/homebrew/opt/openssl@4/lib",
-                "-L/opt/homebrew/opt/curl/lib",
-                "-L/opt/homebrew/lib",
-            ])]
+            name: "CChiaki",
+            linkerSettings: [
+                .unsafeFlags([
+                    "-L\(root)/build/chiaki/lib",
+                    "-L\(root)/build/chiaki/third-party",
+                    "-L\(root)/build/chiaki/third-party/nanopb",
+                    // pin openssl@4 (what Homebrew curl uses) so a stray openssl@3 is never picked
+                    "-L/opt/homebrew/opt/openssl@4/lib",
+                    "-L/opt/homebrew/opt/curl/lib",
+                    "-L/opt/homebrew/lib",
+                ]),
+            ] + ["chiaki", "protobuf-nanopb", "jerasure", "gf_complete", "json-c", "miniupnpc", "event", "curl", "crypto", "opus"]
+                .map { .linkedLibrary($0) }
         ),
+        .target(name: "PXCPlayKit", dependencies: ["CChiaki"]),
         .executableTarget(name: "pxcplay", dependencies: ["PXCPlayKit"]),
+        .testTarget(name: "PXCPlayKitTests", dependencies: ["PXCPlayKit"]),
     ]
 )

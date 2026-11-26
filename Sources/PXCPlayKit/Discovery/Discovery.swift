@@ -1,4 +1,4 @@
-import CChiaki
+internal import CChiaki
 import Foundation
 
 public struct ConsoleHost: Sendable, Hashable {
