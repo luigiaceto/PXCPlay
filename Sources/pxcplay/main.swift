@@ -8,8 +8,8 @@ usage:
   pxcplay regist <ip> <pin> [--ps4]              register this Mac with a console (console must be on)
   pxcplay consoles                               list registered consoles
   pxcplay wake <ip|nickname|mac> [regist-key]    wake a console from rest mode
-  pxcplay stream <ip|nickname|mac> [--720p] [--30fps] [--bitrate <kbit/s>] [--h264]
-                                                 stream video in a window (console must be on: run wake first)
+  pxcplay stream <ip|nickname|mac> [--720p] [--30fps] [--bitrate <kbit/s>] [--h264] [--idr-on-loss] [--simple-renderer]
+                                                 stream in a window with audio and controller (console must be on: run wake first)
 
 data is stored in \(ConsoleStore.defaultURL.path)
 """
@@ -72,14 +72,18 @@ do {
         if args.contains("--720p") { profile.resolution = .p720 }
         if args.contains("--30fps") { profile.fps = 30 }
         if args.contains("--h264") { profile.hevc = false }
+        if args.contains("--idr-on-loss") { profile.waitForKeyframeOnLoss = true }
         if let i = args.firstIndex(of: "--bitrate") {
             guard i + 1 < args.count, let kbps = Int(args[i + 1]), kbps > 0 else { fail("--bitrate needs a value in kbit/s") }
             profile.bitrate = kbps
         }
 
-        let renderer = SampleBufferRenderer(hevc: console.isPS5 && profile.hevc)
+        let hevc = console.isPS5 && profile.hevc
+        let metal = args.contains("--simple-renderer") ? nil : try MetalRenderer(hevc: hevc, fps: profile.fps)
+        let renderer: any VideoRenderer = metal ?? SampleBufferRenderer(hevc: hevc)
         let stats = StreamStats()
-        let session = try StreamSession(console: console, accountID: store.accountID, profile: profile, onEvent: { event in
+        let session = try StreamSession(console: console, accountID: store.accountID, profile: profile,
+                                        audio: AudioPlayer(), onEvent: { event in
             switch event {
             case .connected: print("connected to \(console.nickname)")
             case .loginPINRequested: print("the console asks for its login passcode, not supported yet: disable it on the PS5 user")
@@ -88,8 +92,10 @@ do {
                 exit(isError ? 1 : 0)
             }
         }, onVideo: { frame, lost in
+            let arrival = DispatchTime.now().uptimeNanoseconds
             let shown = renderer.enqueue(frame)
-            stats.record(bytes: frame.count, framesLost: lost, shown: shown)
+            stats.record(bytes: frame.count, framesLost: lost, shown: shown,
+                         arrival: arrival, processed: DispatchTime.now().uptimeNanoseconds)
             return shown
         })
         try session.start()
@@ -97,7 +103,7 @@ do {
         // .main: closures in top-level code are MainActor-isolated and Swift 6 traps if they run elsewhere
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + 1, repeating: 1)
-        timer.setEventHandler { print(stats.takeSnapshot()) }
+        timer.setEventHandler { print(stats.takeSnapshot(), metal.map { "  | \($0.takePacingStats())" } ?? "") }
         timer.resume()
 
         let gamepad = GamepadInput { change in
@@ -111,7 +117,7 @@ do {
         print("connecting to \(console.host)… close the window to stop")
         // run() never returns; keep the locals it doesn't capture alive while it runs
         withExtendedLifetime((timer, gamepad)) {
-            StreamWindow.run(layer: renderer.layer, title: "PXCPlay — \(console.nickname)") {
+            StreamWindow.run(layer: renderer.displayLayer, title: "PXCPlay — \(console.nickname)") {
                 session.stop() // the .quit event then exits the process
             }
         }

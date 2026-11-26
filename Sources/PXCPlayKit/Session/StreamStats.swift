@@ -8,33 +8,56 @@ public final class StreamStats: Sendable {
         public var bytes = 0
         public var framesLost = 0
         public var dropped = 0
+        /// Longest wait between two frames arriving from the network.
+        public var maxGapMs = 0.0
+        /// Frames that arrived more than 25 ms after the previous one (over 1.5 frame times at 60 fps).
+        public var lateFrames = 0
+        /// Longest time we spent handing one frame to the decoder.
+        public var maxProcessMs = 0.0
         public var interval: Double = 1
 
         public var fps: Double { Double(frames) / interval }
         public var mbps: Double { Double(bytes) * 8 / 1_000_000 / interval }
         public var description: String {
-            String(format: "%5.1f fps  %5.1f Mbit/s  lost %d  undecodable %d", fps, mbps, framesLost, dropped)
+            String(format: "%5.1f fps  %5.1f Mbit/s  lost %d  undecodable %d  late %d  max gap %5.1f ms  max process %4.1f ms",
+                   fps, mbps, framesLost, dropped, lateFrames, maxGapMs, maxProcessMs)
         }
     }
 
-    private let state = OSAllocatedUnfairLock(initialState: (Snapshot(), Date()))
+    private struct State {
+        var snapshot = Snapshot()
+        var since = DispatchTime.now().uptimeNanoseconds
+        var lastArrival: UInt64?
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
 
     public init() {}
 
-    public func record(bytes: Int, framesLost: Int32, shown: Bool) {
+    /// Call once per frame; `arrival` is when the frame reached us, before processing.
+    public func record(bytes: Int, framesLost: Int32, shown: Bool, arrival: UInt64, processed: UInt64) {
         state.withLock {
-            $0.0.frames += 1
-            $0.0.bytes += bytes
-            $0.0.framesLost += Int(framesLost)
-            if !shown { $0.0.dropped += 1 }
+            if let last = $0.lastArrival {
+                let gap = Double(arrival &- last) / 1_000_000
+                $0.snapshot.maxGapMs = max($0.snapshot.maxGapMs, gap)
+                if gap > 25 { $0.snapshot.lateFrames += 1 }
+            }
+            $0.lastArrival = arrival
+            $0.snapshot.frames += 1
+            $0.snapshot.bytes += bytes
+            $0.snapshot.framesLost += Int(framesLost)
+            if !shown { $0.snapshot.dropped += 1 }
+            $0.snapshot.maxProcessMs = max($0.snapshot.maxProcessMs, Double(processed &- arrival) / 1_000_000)
         }
     }
 
     public func takeSnapshot() -> Snapshot {
         state.withLock {
-            var s = $0.0
-            s.interval = max(Date().timeIntervalSince($0.1), 0.001)
-            $0 = (Snapshot(), Date())
+            let now = DispatchTime.now().uptimeNanoseconds
+            var s = $0.snapshot
+            s.interval = max(Double(now - $0.since) / 1_000_000_000, 0.001)
+            $0.snapshot = Snapshot()
+            $0.since = now
             return s
         }
     }

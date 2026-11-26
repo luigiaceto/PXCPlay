@@ -10,6 +10,9 @@ public struct VideoProfile: Sendable, Hashable {
     public var bitrate: Int?
     /// HEVC is only offered by the PS5; PS4 always streams H.264.
     public var hevc = true
+    /// On unrecoverable packet loss, freeze until the console sends a full keyframe (clean image, ~150–250 ms stall).
+    /// Off (chiaki-ng's default): keep decoding against an older reference frame (brief artifacts, no stall).
+    public var waitForKeyframeOnLoss = false
 
     public init() {}
 }
@@ -31,17 +34,21 @@ public final class StreamSession: @unchecked Sendable {
 
     private let logger = ChiakiLogger()
     private let session = UnsafeMutablePointer<ChiakiSession>.allocate(capacity: 1)
+    private let opus = UnsafeMutablePointer<ChiakiOpusDecoder>.allocate(capacity: 1)
     private let onEvent: @Sendable (Event) -> Void
     private let onVideo: VideoHandler
+    private let audio: AudioSink?
+    private var initialized = false // deinit runs even when init throws, so it must know what to tear down
     private var started = false
 
-    public init(console: RegisteredConsole, accountID: String?, profile: VideoProfile = .init(),
+    public init(console: RegisteredConsole, accountID: String?, profile: VideoProfile = .init(), audio: AudioSink? = nil,
                 onEvent: @escaping @Sendable (Event) -> Void, onVideo: @escaping VideoHandler) throws {
         ensureChiakiInit()
-        guard console.registKey.count == 16, console.rpKey.count == 16 else { throw RegistrationError.failed }
         self.onEvent = onEvent
         self.onVideo = onVideo
+        self.audio = audio
         hevc = console.isPS5 && profile.hevc
+        guard console.registKey.count == 16, console.rpKey.count == 16 else { throw RegistrationError.failed }
 
         var info = ChiakiConnectInfo()
         info.ps5 = console.isPS5
@@ -57,18 +64,33 @@ public final class StreamSession: @unchecked Sendable {
         info.video_profile.codec = hevc ? CHIAKI_CODEC_H265 : CHIAKI_CODEC_H264
         info.video_profile_auto_downgrade = true
         info.packet_loss_max = 0.05 // chiaki-ng's default
-        info.enable_idr_on_fec_failure = true
+        info.enable_idr_on_fec_failure = profile.waitForKeyframeOnLoss
 
         let err = console.host.withCString { h in // resolved and copied during init
             info.host = h
             return chiaki_session_init(session, &info, logger.ptr)
         }
-        guard err == CHIAKI_ERR_SUCCESS else {
-            session.deallocate()
-            throw ChiakiError(code: err)
-        }
+        guard err == CHIAKI_ERR_SUCCESS else { throw ChiakiError(code: err) }
+        initialized = true
 
         let me = Unmanaged.passUnretained(self).toOpaque()
+
+        // Opus → 16-bit PCM inside libchiaki, then handed to `audio`
+        chiaki_opus_decoder_init(opus, logger.ptr)
+        if audio != nil {
+            chiaki_opus_decoder_set_cb(opus, { channels, rate, user in
+                let me = Unmanaged<StreamSession>.fromOpaque(user!).takeUnretainedValue()
+                me.audio?.configure(channels: Int(channels), sampleRate: Double(rate))
+            }, { buf, frames, user in
+                let me = Unmanaged<StreamSession>.fromOpaque(user!).takeUnretainedValue()
+                let channels = Int(me.opus.pointee.audio_header.channels)
+                me.audio?.play(UnsafeBufferPointer(start: buf, count: frames * channels))
+            }, me)
+            var sink = ChiakiAudioSink()
+            chiaki_opus_decoder_get_sink(opus, &sink)
+            chiaki_session_set_audio_sink(session, &sink)
+        }
+
         chiaki_session_set_event_cb(session, { event, user in
             let me = Unmanaged<StreamSession>.fromOpaque(user!).takeUnretainedValue()
             let e = event!.pointee
@@ -112,7 +134,11 @@ public final class StreamSession: @unchecked Sendable {
             _ = chiaki_session_stop(session)
             _ = chiaki_session_join(session)
         }
-        chiaki_session_fini(session)
+        if initialized {
+            chiaki_session_fini(session)
+            chiaki_opus_decoder_fini(opus) // after join: no more audio callbacks
+        }
         session.deallocate()
+        opus.deallocate()
     }
 }

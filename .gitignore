@@ -3,3 +3,4 @@ build/
 .venv/
 .swiftpm/
 .DS_Store
+*.log

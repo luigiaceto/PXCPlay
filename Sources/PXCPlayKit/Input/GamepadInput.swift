@@ -36,6 +36,10 @@ public final class GamepadInput {
             onChange(.state(PadState())) // release everything that was held
             return
         }
+        // macOS reserves PS (Games overlay) and Create (screenshot); hand them to the console instead
+        for element in controller.physicalInputProfile.allElements where element.isBoundToSystemGesture {
+            element.preferredSystemGestureState = .disabled
+        }
         onChange(.connected(name: controller.vendorName ?? "controller"))
         pad.valueChangedHandler = { [weak self] pad, _ in // delivered on the main queue (handlerQueue default)
             MainActor.assumeIsolated { self?.onChange(.state(PadState(pad))) }
