@@ -2,6 +2,9 @@ import AppKit
 
 /// Minimal AppKit window hosting the video layer, so the CLI can show a stream without the app.
 enum StreamWindow {
+    /// Highest refresh rate of the main screen, in Hz.
+    @MainActor static var displayRefresh: Int { NSScreen.main?.maximumFramesPerSecond ?? 60 }
+
     @MainActor
     static func run(layer: CALayer, title: String, onClose: @escaping @MainActor () -> Void) -> Never {
         let app = NSApplication.shared

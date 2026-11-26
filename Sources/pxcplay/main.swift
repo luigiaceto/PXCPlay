@@ -8,7 +8,7 @@ usage:
   pxcplay regist <ip> <pin> [--ps4]              register this Mac with a console (console must be on)
   pxcplay consoles                               list registered consoles
   pxcplay wake <ip|nickname|mac> [regist-key]    wake a console from rest mode
-  pxcplay stream <ip|nickname|mac> [--720p] [--30fps] [--bitrate <kbit/s>] [--h264] [--idr-on-loss] [--simple-renderer]
+  pxcplay stream <ip|nickname|mac> [--720p] [--30fps] [--bitrate <kbit/s>] [--h264] [--idr-on-loss] [--no-upscale] [--framegen] [--simple-renderer]
                                                  stream in a window with audio and controller (console must be on: run wake first)
 
 data is stored in \(ConsoleStore.defaultURL.path)
@@ -79,9 +79,18 @@ do {
         }
 
         let hevc = console.isPS5 && profile.hevc
-        let metal = args.contains("--simple-renderer") ? nil : try MetalRenderer(hevc: hevc, fps: profile.fps)
+        let wantsFramegen = args.contains("--framegen")
+        let refresh = StreamWindow.displayRefresh
+        let metal = args.contains("--simple-renderer") ? nil
+            : try MetalRenderer(hevc: hevc, fps: profile.fps, upscale: !args.contains("--no-upscale"),
+                                frameGeneration: wantsFramegen, displayRefresh: refresh)
+        if wantsFramegen {
+            print(metal?.frameGenerationActive == true
+                  ? "frame generation on: games running at ≤ \(refresh / 2) fps are doubled on this \(refresh) Hz display"
+                  : "frame generation not supported on this Mac")
+        }
         let renderer: any VideoRenderer = metal ?? SampleBufferRenderer(hevc: hevc)
-        let stats = StreamStats()
+        let stats = StreamStats(fps: profile.fps)
         let session = try StreamSession(console: console, accountID: store.accountID, profile: profile,
                                         audio: AudioPlayer(), onEvent: { event in
             switch event {
@@ -114,9 +123,24 @@ do {
             }
         }
 
-        print("connecting to \(console.host)… close the window to stop")
+        // Ctrl+C / kill: end the session cleanly, or the console stays "in use" for a while; a second one forces exit
+        let signals = [SIGINT, SIGTERM].map { sig in
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            var stopping = false
+            source.setEventHandler {
+                if stopping { exit(1) }
+                stopping = true
+                print("stopping…")
+                session.stop() // the .quit event then exits the process
+            }
+            source.resume()
+            return source
+        }
+
+        print("connecting to \(console.host)… close the window or press Ctrl+C to stop")
         // run() never returns; keep the locals it doesn't capture alive while it runs
-        withExtendedLifetime((timer, gamepad)) {
+        withExtendedLifetime((timer, gamepad, signals)) {
             StreamWindow.run(layer: renderer.displayLayer, title: "PXCPlay — \(console.nickname)") {
                 session.stop() // the .quit event then exits the process
             }

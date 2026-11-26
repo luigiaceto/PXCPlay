@@ -10,7 +10,7 @@ public final class StreamStats: Sendable {
         public var dropped = 0
         /// Longest wait between two frames arriving from the network.
         public var maxGapMs = 0.0
-        /// Frames that arrived more than 25 ms after the previous one (over 1.5 frame times at 60 fps).
+        /// Frames that arrived more than 1.5 frame times after the previous one.
         public var lateFrames = 0
         /// Longest time we spent handing one frame to the decoder.
         public var maxProcessMs = 0.0
@@ -31,8 +31,12 @@ public final class StreamStats: Sendable {
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
+    private let lateThresholdMs: Double
 
-    public init() {}
+    /// - Parameter fps: the stream's frame rate, to decide when a frame counts as late.
+    public init(fps: Int = 60) {
+        lateThresholdMs = 1.5 * 1000 / Double(max(fps, 1))
+    }
 
     /// Call once per frame; `arrival` is when the frame reached us, before processing.
     public func record(bytes: Int, framesLost: Int32, shown: Bool, arrival: UInt64, processed: UInt64) {
@@ -40,7 +44,7 @@ public final class StreamStats: Sendable {
             if let last = $0.lastArrival {
                 let gap = Double(arrival &- last) / 1_000_000
                 $0.snapshot.maxGapMs = max($0.snapshot.maxGapMs, gap)
-                if gap > 25 { $0.snapshot.lateFrames += 1 }
+                if gap > lateThresholdMs { $0.snapshot.lateFrames += 1 }
             }
             $0.lastArrival = arrival
             $0.snapshot.frames += 1
