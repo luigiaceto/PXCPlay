@@ -31,13 +31,31 @@ public struct PadState: Sendable, Equatable {
     /// 0…1
     public var l2: Float = 0
     public var r2: Float = 0
+    /// Fingers on the touchpad (at most 2).
+    public var touches: [Touch] = []
+    /// Gyro/accelerometer in PlayStation terms, nil when the controller has no motion sensors.
+    public var motion: Motion?
+
+    public struct Touch: Sendable, Equatable {
+        /// Changes for every new finger, so the console can tell a new touch from a moving one.
+        public var id: Int8
+        /// 0…1 from the top-left corner.
+        public var x: Float, y: Float
+    }
+
+    /// Values as the console expects them: gyro in rad/s, acceleration in g, orientation as a quaternion (x, y, z, w).
+    public struct Motion: Sendable, Equatable {
+        public var gyro: SIMD3<Float>
+        public var accel: SIMD3<Float>
+        public var orientation: SIMD4<Float>
+    }
 
     public init() {}
 }
 
 extension PadState {
-    /// shortcut: no touchpad positions or motion (gyro/accel) yet; add them for games that need them.
-    var chiakiState: ChiakiControllerState {
+    /// - Parameter touchpad: the console's touchpad resolution (PS5: 1920×1080, PS4: 1920×943).
+    func chiakiState(touchpad: SIMD2<Float> = [1919, 1079]) -> ChiakiControllerState {
         func axis(_ v: Float) -> Int16 { Int16((min(max(v, -1), 1) * 32767).rounded()) }
         func trigger(_ v: Float) -> UInt8 { UInt8((min(max(v, 0), 1) * 255).rounded()) }
 
@@ -50,6 +68,17 @@ extension PadState {
         s.left_y = axis(-leftStick.y) // PlayStation axes point down
         s.right_x = axis(rightStick.x)
         s.right_y = axis(-rightStick.y)
+
+        for (i, t) in touches.prefix(Int(CHIAKI_CONTROLLER_TOUCHES_MAX)).enumerated() {
+            let touch = ChiakiControllerTouch(x: UInt16((min(max(t.x, 0), 1) * touchpad.x).rounded()),
+                                              y: UInt16((min(max(t.y, 0), 1) * touchpad.y).rounded()), id: t.id)
+            if i == 0 { s.touches.0 = touch } else { s.touches.1 = touch }
+        }
+        if let m = motion {
+            (s.gyro_x, s.gyro_y, s.gyro_z) = (m.gyro.x, m.gyro.y, m.gyro.z)
+            (s.accel_x, s.accel_y, s.accel_z) = (m.accel.x, m.accel.y, m.accel.z)
+            (s.orient_x, s.orient_y, s.orient_z, s.orient_w) = (m.orientation.x, m.orientation.y, m.orientation.z, m.orientation.w)
+        }
         return s
     }
 }

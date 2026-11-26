@@ -11,7 +11,7 @@ import os
 /// MetalFX's spatial scaler instead of plain bilinear filtering.
 /// With frame generation, when the game runs at about half the display rate (see `FrameCadence`), a
 /// VideoToolbox-interpolated frame is inserted between every two distinct frames, doubling the frames shown.
-public final class MetalRenderer: NSObject, VideoRenderer, CAMetalDisplayLinkDelegate, @unchecked Sendable {
+public final class MetalRenderer: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable {
     /// Frames allowed to wait for display; beyond this the oldest is dropped to bound latency.
     static let maxQueued = 2
 

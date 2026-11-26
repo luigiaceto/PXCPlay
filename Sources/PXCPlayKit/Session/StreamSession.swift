@@ -24,6 +24,11 @@ public final class StreamSession: @unchecked Sendable {
         case connected
         case loginPINRequested(incorrect: Bool)
         case quit(reason: String, isError: Bool)
+        /// Rumble motors, 0…1 (left = low frequency, right = high frequency).
+        case rumble(left: Float, right: Float)
+        case triggerEffects(left: TriggerEffect, right: TriggerEffect)
+        /// Light bar color, 0…1 per channel.
+        case lightColor(red: Float, green: Float, blue: Float)
     }
 
     /// Receives one Annex B access unit; return false to request a new keyframe.
@@ -31,6 +36,7 @@ public final class StreamSession: @unchecked Sendable {
 
     /// The codec actually requested from the console.
     public let hevc: Bool
+    private let isPS5: Bool
 
     private let logger = ChiakiLogger()
     private let session = UnsafeMutablePointer<ChiakiSession>.allocate(capacity: 1)
@@ -38,6 +44,7 @@ public final class StreamSession: @unchecked Sendable {
     private let onEvent: @Sendable (Event) -> Void
     private let onVideo: VideoHandler
     private let audio: AudioSink?
+    private var hapticsSilent = true // haptics thread only
     private var initialized = false // deinit runs even when init throws, so it must know what to tear down
     private var started = false
 
@@ -48,6 +55,7 @@ public final class StreamSession: @unchecked Sendable {
         self.onVideo = onVideo
         self.audio = audio
         hevc = console.isPS5 && profile.hevc
+        isPS5 = console.isPS5
         guard console.registKey.count == 16, console.rpKey.count == 16 else { throw RegistrationError.failed }
 
         var info = ChiakiConnectInfo()
@@ -65,6 +73,7 @@ public final class StreamSession: @unchecked Sendable {
         info.video_profile_auto_downgrade = true
         info.packet_loss_max = 0.05 // chiaki-ng's default
         info.enable_idr_on_fec_failure = profile.waitForKeyframeOnLoss
+        info.enable_dualsense = true // the console then sends trigger effects and DualSense-specific feedback
 
         let err = console.host.withCString { h in // resolved and copied during init
             info.host = h
@@ -91,6 +100,19 @@ public final class StreamSession: @unchecked Sendable {
             chiaki_session_set_audio_sink(session, &sink)
         }
 
+        // With DualSense features on, the console sends vibration as haptic audio (raw stereo PCM for the
+        // controller's actuators). GameController can't play that, so turn its loudness into rumble, as chiaki-ng
+        // does for controllers it can't send haptic audio to.
+        var haptics = ChiakiAudioSink()
+        haptics.user = me
+        haptics.frame_cb = { buf, size, user in
+            let me = Unmanaged<StreamSession>.fromOpaque(user!).takeUnretainedValue()
+            let (left, right) = StreamSession.rumble(fromHaptics: UnsafeRawBufferPointer(start: buf, count: size))
+            if left == 0, right == 0, me.hapticsSilent { return } // don't repeat "off" 100 times a second
+            me.hapticsSilent = left == 0 && right == 0
+            me.onEvent(.rumble(left: left, right: right))
+        }
+
         chiaki_session_set_event_cb(session, { event, user in
             let me = Unmanaged<StreamSession>.fromOpaque(user!).takeUnretainedValue()
             let e = event!.pointee
@@ -103,10 +125,21 @@ public final class StreamSession: @unchecked Sendable {
                 var reason = String(cString: chiaki_quit_reason_string(e.quit.reason))
                 if let detail = e.quit.reason_str { reason += ": " + String(cString: detail) }
                 me.onEvent(.quit(reason: reason, isError: chiaki_quit_reason_is_error(e.quit.reason)))
+            case CHIAKI_EVENT_RUMBLE:
+                me.onEvent(.rumble(left: Float(e.rumble.left) / 255, right: Float(e.rumble.right) / 255))
+            case CHIAKI_EVENT_TRIGGER_EFFECTS:
+                let t = e.trigger_effects
+                let left = withUnsafeBytes(of: t.left) { [UInt8]($0) }, right = withUnsafeBytes(of: t.right) { [UInt8]($0) }
+                me.onEvent(.triggerEffects(left: TriggerEffect(type: t.type_left, data: left),
+                                           right: TriggerEffect(type: t.type_right, data: right)))
+            case CHIAKI_EVENT_LED_COLOR:
+                let c = e.led_state
+                me.onEvent(.lightColor(red: Float(c.0) / 255, green: Float(c.1) / 255, blue: Float(c.2) / 255))
             default:
-                break // rumble, trigger effects, keyboard… handled once input exists
+                break // keyboard, player index, haptic/trigger intensity, motion reset: not handled yet
             }
         }, me)
+        chiaki_session_set_haptics_sink(session, &haptics)
         chiaki_session_set_video_sample_cb(session, { buf, size, lost, _, user in
             let me = Unmanaged<StreamSession>.fromOpaque(user!).takeUnretainedValue()
             return me.onVideo(UnsafeRawBufferPointer(start: buf, count: size), lost)
@@ -118,9 +151,25 @@ public final class StreamSession: @unchecked Sendable {
         started = true
     }
 
+    /// Rumble strength per side (0…1) from one frame of haptic audio: mean absolute amplitude, ignoring noise.
+    static func rumble(fromHaptics pcm: UnsafeRawBufferPointer) -> (left: Float, right: Float) {
+        let frames = pcm.count / 4 // interleaved 16-bit stereo
+        guard frames > 0 else { return (0, 0) }
+        var sumL = 0, sumR = 0
+        for i in 0..<frames {
+            sumL += abs(Int(pcm.loadUnaligned(fromByteOffset: i * 4, as: Int16.self)))
+            sumR += abs(Int(pcm.loadUnaligned(fromByteOffset: i * 4 + 2, as: Int16.self)))
+        }
+        func strength(_ sum: Int) -> Float {
+            let mean = Float(sum) / Float(frames)
+            return mean * 2 > 100 ? min(mean / 32767, 1) : 0 // chiaki-ng's threshold (HAPTIC_RUMBLE_MIN_STRENGTH)
+        }
+        return (strength(sumL), strength(sumR))
+    }
+
     /// Sends the controller state to the console; call it whenever the input changes.
     public func send(_ pad: PadState) {
-        var state = pad.chiakiState
+        var state = pad.chiakiState(touchpad: isPS5 ? [1919, 1079] : [1919, 942])
         _ = chiaki_session_set_controller_state(session, &state)
     }
 

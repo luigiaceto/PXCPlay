@@ -9,8 +9,6 @@ public final class RemotePlayStream {
         public var video = VideoProfile()
         public var upscale = true
         public var frameGeneration = false
-        /// Old AVSampleBufferDisplayLayer path, without pacing, upscaling or frame generation.
-        public var simpleRenderer = false
         /// The screen's refresh rate in Hz; frame generation never goes beyond it.
         public var displayRefresh = 60
         public init() {}
@@ -28,32 +26,39 @@ public final class RemotePlayStream {
     public let displayLayer: CALayer
     public let frameGenerationActive: Bool
     private let session: StreamSession
-    private let metal: MetalRenderer?
+    private let renderer: MetalRenderer
     private let stats: StreamStats
     private var gamepad: GamepadInput?
 
     /// Events arrive on the main actor.
     public init(console: RegisteredConsole, accountID: String?, options: Options,
                 onEvent: @escaping @MainActor (Event) -> Void) throws {
-        let hevc = console.isPS5 && options.video.hevc
-        let metal = options.simpleRenderer ? nil
-            : try MetalRenderer(hevc: hevc, fps: options.video.fps, upscale: options.upscale,
-                                frameGeneration: options.frameGeneration, displayRefresh: options.displayRefresh)
-        let renderer: any VideoRenderer = metal ?? SampleBufferRenderer(hevc: hevc)
+        let renderer = try MetalRenderer(hevc: console.isPS5 && options.video.hevc, fps: options.video.fps,
+                                         upscale: options.upscale, frameGeneration: options.frameGeneration,
+                                         displayRefresh: options.displayRefresh)
         let stats = StreamStats(fps: options.video.fps)
-        self.metal = metal
+        self.renderer = renderer
         self.stats = stats
         displayLayer = renderer.displayLayer
-        frameGenerationActive = metal?.frameGenerationActive ?? false
+        frameGenerationActive = renderer.frameGenerationActive
 
+        let feedback = FeedbackTarget() // the gamepad doesn't exist yet when the session is created
         session = try StreamSession(console: console, accountID: accountID, profile: options.video, audio: AudioPlayer(),
                                     onEvent: { event in
-            let mapped: Event? = switch event {
-            case .connected: .connected
-            case .loginPINRequested: .loginPINRequested
-            case .quit(let reason, let isError): .ended(reason: reason, isError: isError)
+            DispatchQueue.main.async { // in order, unlike separate Tasks: rumble on/off must not swap
+                MainActor.assumeIsolated {
+                    switch event {
+                    case .connected: onEvent(.connected)
+                    case .loginPINRequested: onEvent(.loginPINRequested)
+                    case .quit(let reason, let isError):
+                        feedback.gamepad?.resetFeedback() // don't leave triggers stiff or motors running
+                        onEvent(.ended(reason: reason, isError: isError))
+                    case .rumble(let left, let right): feedback.gamepad?.rumble(left: left, right: right)
+                    case .triggerEffects(let left, let right): feedback.gamepad?.setTriggers(left: left, right: right)
+                    case .lightColor(let r, let g, let b): feedback.gamepad?.setLight(red: r, green: g, blue: b)
+                    }
+                }
             }
-            if let mapped { Task { @MainActor in onEvent(mapped) } }
         }, onVideo: { frame, lost in
             let arrival = DispatchTime.now().uptimeNanoseconds
             let shown = renderer.enqueue(frame)
@@ -69,6 +74,7 @@ public final class RemotePlayStream {
             case .state(let pad): session.send(pad)
             }
         }
+        feedback.gamepad = gamepad
     }
 
     public func start() throws { try session.start() }
@@ -78,6 +84,11 @@ public final class RemotePlayStream {
 
     /// Network and display statistics since the previous call, as one line.
     public func takeStatsLine() -> String {
-        "\(stats.takeSnapshot())" + (metal.map { "  | \($0.takePacingStats())" } ?? "")
+        "\(stats.takeSnapshot())  | \(renderer.takePacingStats())"
     }
+}
+
+@MainActor
+private final class FeedbackTarget {
+    weak var gamepad: GamepadInput?
 }

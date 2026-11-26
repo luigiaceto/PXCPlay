@@ -8,7 +8,7 @@ usage:
   pxcplay regist <ip> <pin> [--ps4]              register this Mac with a console (console must be on)
   pxcplay consoles                               list registered consoles
   pxcplay wake <ip|nickname|mac> [regist-key]    wake a console from rest mode
-  pxcplay stream <ip|nickname|mac> [--720p] [--30fps] [--bitrate <kbit/s>] [--h264] [--idr-on-loss] [--no-upscale] [--framegen] [--simple-renderer]
+  pxcplay stream <ip|nickname|mac> [--720p] [--30fps] [--bitrate <kbit/s>] [--h264] [--idr-on-loss] [--no-upscale] [--framegen]
                                                  stream in a window with audio and controller (console must be on: run wake first)
 
 data is stored in \(ConsoleStore.defaultURL.path)
@@ -82,7 +82,6 @@ do {
         options.video = profile
         options.upscale = !args.contains("--no-upscale")
         options.frameGeneration = args.contains("--framegen")
-        options.simpleRenderer = args.contains("--simple-renderer")
         options.displayRefresh = StreamWindow.displayRefresh
 
         let stream = try RemotePlayStream(console: console, accountID: store.accountID, options: options) { event in

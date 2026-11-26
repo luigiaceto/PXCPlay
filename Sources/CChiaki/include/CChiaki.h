@@ -6,5 +6,6 @@
 #include <chiaki/regist.h>
 #include <chiaki/session.h>
 #include <chiaki/controller.h>
+#include <chiaki/orientation.h>
 #include <chiaki/opusdecoder.h>
 #include <arpa/inet.h>
