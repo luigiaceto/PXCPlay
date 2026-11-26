@@ -20,7 +20,7 @@ Not there yet: Remote Play over the internet, HDR, microphone, on-screen keyboar
 
 ## Requirements
 
-- A Mac with Apple Silicon running **macOS 27** or later
+- A Mac with Apple Silicon running **macOS 27.2** or later
 - A PS5 (or PS4) on the same network, with Remote Play enabled
   (*Settings → System → Remote Play*)
 - Your PSN account ID (see below)
